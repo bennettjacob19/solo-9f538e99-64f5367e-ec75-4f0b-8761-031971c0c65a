@@ -51,6 +51,14 @@ services:
     environment:
       PROBE_INTERNAL_TOKEN: ${PROBE_INTERNAL_TOKEN:-ecmp-drill-token}
       LOG_DIR: /var/log/ecmp-egress
+      # —— 合批上报参数（每个采集器容器即一个出口“口”；三个服务共享下列默认值，
+      #    如需“每口不同参数”，在对应 egress-pX 服务的 environment 下单独覆盖即可）——
+      BATCH_MAX_SIZE: ${BATCH_MAX_SIZE:-8}            # 单批条数上限：攒满立即发
+      BATCH_MAX_WAIT_SECONDS: ${BATCH_MAX_WAIT_SECONDS:-0.5}  # 最长攒批时间（零星批首条入队起）
+      PENDING_MAX: ${PENDING_MAX:-256}                # 待报条数上限（含在途 + 等重试）
+      BATCH_MAX_INFLIGHT: ${BATCH_MAX_INFLIGHT:-2}    # 每口最多两批在途
+      BATCH_HTTP_TIMEOUT: ${BATCH_HTTP_TIMEOUT:-2.0}  # 单次回调超时；超时原批重发一次
+      BATCH_RETRY_DELAY_SECONDS: ${BATCH_RETRY_DELAY_SECONDS:-0.3}
     ports:
       - "${EGRESS_P1_PORT:-9101}:9100/udp"
     volumes:

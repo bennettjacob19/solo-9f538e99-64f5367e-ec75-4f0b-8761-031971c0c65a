@@ -1,0 +1,110 @@
+==============================================================================
+出口回执合批上报 —— 端到端自测（突发 / 慢回包 / 重发 / 满额与最终失败记账）
+时间=2026-12-04T14:14:15
+Python=3.11.2  平台=linux
+采集器=/workspace/services/egress_collector.py
+实录=/workspace/artifacts/batch-selftest-transcript.txt
+方式：每个场景启动真实采集器子进程（真实 UDP/JSONL/HTTP）+ 标准库 mock 回调服务
+==============================================================================
+
+------------------------------------------------------------------------------
+S1 突发满批：12 个 UDP 包快速打入同一口，max_batch_size=5 / max_wait=1.0s
+------------------------------------------------------------------------------
+  [PASS] 12 包合为 3 批（5+5+2），mock 恰好收到 3 次 HTTP 回调（旧逐包模式为 12 次）
+  [PASS] 批条数顺序为满批 5、满批 5、零星 2（实际 [5, 5, 2]）
+  [PASS] 健康网络下三批均一次成功（attempt 全为 1）
+  [PASS] 每个 batch_id 只发起 1 次 HTTP 回调（正常满批只发一次）
+  [PASS] 12 个发送 nonce 与回调 records 完全一致且无重复
+  [PASS] 批量回调携带正确 X-Probe-Token（沿用原鉴权）
+  [PASS] 满批立即发：第 5 包到首批 HTTP 发出延迟 6ms < 800ms
+  [PASS] 零星回执最多等一个攒批时限：尾批首条入队到发出 1.002s ≤ 1.0s+调度余量
+  回调时间线（相对脚本起点）：
+    HTTP call#- batch=b_755f04037d attempt=1 n=5 token=ok start=+0.412s dur=0.000s
+    HTTP call#- batch=b_75c7e91588 attempt=1 n=5 token=ok start=+0.435s dur=0.000s
+    HTTP call#- batch=b_a30fb59f9f attempt=1 n=2 token=ok start=+1.440s dur=0.000s
+  [PASS] UDP 逐包写 JSONL：receipts_P1.jsonl 共 12 条且 nonce 齐全
+  [PASS] 健康路径无死信（undelivered 行数=0）
+  采集器确认日志：
+    [egress P1] ✔ 批量回调已确认 batch=755f0403 n=5 attempt=1 → HTTP 200
+    [egress P1] ✔ 批量回调已确认 batch=75c7e915 n=5 attempt=1 → HTTP 200
+    [egress P1] ✔ 批量回调已确认 batch=a30fb59f n=2 attempt=1 → HTTP 200
+  现场目录（含 collector.log、receipts/undelivered JSONL）：/workspace/artifacts/batch-selftest-run/S1-burst-full-once
+
+------------------------------------------------------------------------------
+S2 慢回包 + 每口最多两批在途：6 包、每批 2 条，mock 每请求延迟 0.8s（超时设 2.0s）
+------------------------------------------------------------------------------
+  [PASS] 6 包形成 3 批，mock 收到 3 次回调
+  [PASS] 每批 2 条（实际 [2, 2, 2]）
+  [PASS] 慢回包但未超客户端超时：无重发（attempt 全 1）
+  [PASS] 服务端观测到最大并发在途 HTTP 请求 = 2（硬性上限 2，绝不出现 3）
+  [PASS] 第一批慢批等回包期间，第二个满批凭剩余名额并发先上报（两请求时间重叠 >0.2s）
+  [PASS] 第三批在两个在途批之一释放名额后才发出（FIFO 等名额）
+  [PASS] 时间线符合“2 并发 + 0.8s 慢响应”：总跨度 1.60s ≥ ~1.6s 量级被串行化的第三批
+  回调时间线：
+    HTTP call#- batch=b_a739bd6a67 attempt=1 n=2 token=ok start=+2.850s dur=0.800s
+    HTTP call#- batch=b_bab2150b74 attempt=1 n=2 token=ok start=+2.887s dur=0.800s
+    HTTP call#- batch=b_74d6eda8c9 attempt=1 n=2 token=ok start=+3.652s dur=0.800s
+  [PASS] 6 个 nonce 全部确认且无重复
+  [PASS] 慢回包场景无死信
+  [PASS] JSONL 逐包落盘 6 条
+  现场目录（含 collector.log、receipts/undelivered JSONL）：/workspace/artifacts/batch-selftest-run/S2-slow-two-inflight
+
+------------------------------------------------------------------------------
+S3 回包超时重发原批一次：4 包成 1 个满批；mock 对每批首请求延迟 1.2s（客户端超时 0.35s）
+------------------------------------------------------------------------------
+  [PASS] mock 共收到 2 次 HTTP 请求（首次超时 + 原批重发 1 次；实际 2）
+  [PASS] 两次请求属于同一个 batch_id（原批重发，实际 {'b_c789f1b0cbe243fc8ec0619c384f8395'}）
+  [PASS] attempt 序号为 [1,2]（实际 [1, 2]）
+  [PASS] 重发的 records 与原批完全相同（同 4 个 nonce、同顺序）
+  [PASS] mock 侧按 nonce 并集去重后仍是 4 条（同批只入账一次的客户端侧证据）
+  [PASS] 采集器日志明确记录“按原批重发一次”
+  [PASS] 采集器日志记录重发后 HTTP 200 已确认（attempt=2）
+  [PASS] 重发成功后未进入最终失败/死信路径
+  [PASS] 重发成功，无 undelivered 死信
+  回调时间线：
+    HTTP call#- batch=b_c789f1b0cb attempt=1 n=4 token=ok start=+5.054s dur=1.200s
+    HTTP call#- batch=b_c789f1b0cb attempt=2 n=4 token=ok start=+5.605s dur=0.000s
+  采集器关键日志：
+    [egress P1] 合批参数：单批≤4 条 / 攒批≤0.50s / 待报上限 100（含在途+等重试）/ 在途批≤2 / HTTP 超时 0.35s / 失败原批重发 1 次（重试间隔 0.20s）/ 回调 http://127.0.0.1:39055/api/internal/probe-receipt/batch（令牌已配置）
+    [egress P1] 封批 batch=c789f1b0 n=4 触发=full 首条等待=0.031s（上限 0.50s） 在途=1/2 等待名额=0 待报=4
+    [egress P1] 批量回调失败 batch=c789f1b0 第 1/2 次: BatchDeliveryError: 网络/超时错误: timed out
+    [egress P1] ↻ 回包失败，按规则把**原批**重发一次 batch=c789f1b0（同一 batch_id，4 条 nonce 不变），0.20s 后重试
+    [egress P1] ✔ 批量回调已确认 batch=c789f1b0 n=4 attempt=2 → HTTP 200
+  现场目录（含 collector.log、receipts/undelivered JSONL）：/workspace/artifacts/batch-selftest-run/S3-timeout-resend-once
+
+------------------------------------------------------------------------------
+S4a 待报条数上限已满：pending_max=3、单批 10、攒批 10s；突发 5 包
+------------------------------------------------------------------------------
+  [PASS] 第 4、5 条回执因待报已满被拒绝并写入 undelivered_P1.jsonl
+  [PASS] 死信逐条记录的正是超出上限的 2 个 nonce（实际 ['81869f1e82d14a438a4bc4c47c2887af', '14b917fe6804487c82579e1069b5edd5']）
+  [PASS] 死信 reason=pending_full
+  [PASS] 攒批未触发（10 条/10s 窗口均未到），前 3 条仍在攒批缓冲，期间无 HTTP 回调
+  [PASS] 待报满不影响 UDP 接收：receipts_P1.jsonl 仍逐包写入全部 5 条
+  [PASS] SIGTERM 优雅收尾把缓冲的 3 条封批发出（calls=1，首批 n=3）
+  现场目录（含 collector.log、receipts/undelivered JSONL）：/workspace/artifacts/batch-selftest-run/S4a-pending-full
+
+------------------------------------------------------------------------------
+S4b 回调最终未确认：mock 恒返回 500；2 包成 1 批（上限 2），重发一次仍失败
+------------------------------------------------------------------------------
+  [PASS] 原批两次尝试均失败后，2 个 nonce 写入 undelivered_P1.jsonl
+  [PASS] 恰好 2 次 HTTP 请求（首次 + 原批重发一次；实际 2）
+  [PASS] attempt=[1,2]（实际 [1, 2]）
+  [PASS] 死信 nonce 与发送的 2 包一致
+  [PASS] 死信 reason=callback_failed
+  [PASS] 死信记录了失败原批的 batch_id，可与 HTTP 流水对账
+  [PASS] 采集器日志记录“批量回调最终未获确认”
+  [PASS] 收包 JSONL 证据完整（2 条），回调失败不影响落盘
+  采集器关键日志：
+    [egress P1] 合批参数：单批≤2 条 / 攒批≤0.30s / 待报上限 100（含在途+等重试）/ 在途批≤2 / HTTP 超时 0.50s / 失败原批重发 1 次（重试间隔 0.10s）/ 回调 http://127.0.0.1:34055/api/internal/probe-receipt/batch（令牌已配置）
+    [egress P1] 封批 batch=58aa8433 n=2 触发=full 首条等待=0.010s（上限 0.30s） 在途=1/2 等待名额=0 待报=2
+    [egress P1] 批量回调失败 batch=58aa8433 第 1/2 次: BatchDeliveryError: HTTP 500 Internal Server Error
+    [egress P1] ↻ 回包失败，按规则把**原批**重发一次 batch=58aa8433（同一 batch_id，2 条 nonce 不变），0.10s 后重试
+    [egress P1] 批量回调失败 batch=58aa8433 第 2/2 次: BatchDeliveryError: HTTP 500 Internal Server Error
+    [egress P1] ✖ 批量回调最终未获确认 batch=58aa8433 （已重发 1 次），2 个 nonce 已逐条记入 undelivered_P1.jsonl: 28b79b72024546fa9fd7f59aeb217fa2,2eab74a513c645f5812ec5d21b3aeec9
+  现场目录（含 collector.log、receipts/undelivered JSONL）：/workspace/artifacts/batch-selftest-run/S4b-callback-final-failed
+
+==============================================================================
+自测结果：全部断言通过 ✔（S1 突发满批单次回调 / S2 慢回包两批在途与余量调度 / S3 超时原批重发一次且不重复入账 / S4a 待报满记 nonce / S4b 最终失败记 nonce）
+完整实录: /workspace/artifacts/batch-selftest-transcript.txt
+各场景现场: /workspace/artifacts/batch-selftest-run/S1-burst-full-once ... S4b-callback-final-failed
+==============================================================================

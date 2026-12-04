@@ -13,6 +13,15 @@ export PROBE_INTERNAL_TOKEN="$TOKEN"
 export ECMP_STATE_FILE="$ROOT/data/state.json"
 export EGRESS_TARGETS='{"P1":"127.0.0.1:9101","P2":"127.0.0.1:9102","P3":"127.0.0.1:9103"}'
 
+# 合批上报参数（与 docker-compose.yml / .env.example 同名、同默认值；
+# 可用环境变量覆盖，例如 BATCH_MAX_SIZE=4 BATCH_MAX_WAIT_SECONDS=0.3 bash scripts/run_local.sh）
+export BATCH_MAX_SIZE="${BATCH_MAX_SIZE:-8}"
+export BATCH_MAX_WAIT_SECONDS="${BATCH_MAX_WAIT_SECONDS:-0.5}"
+export PENDING_MAX="${PENDING_MAX:-256}"
+export BATCH_MAX_INFLIGHT="${BATCH_MAX_INFLIGHT:-2}"
+export BATCH_HTTP_TIMEOUT="${BATCH_HTTP_TIMEOUT:-2.0}"
+export BATCH_RETRY_DELAY_SECONDS="${BATCH_RETRY_DELAY_SECONDS:-0.3}"
+
 mkdir -p data logs/egress artifacts
 
 # 依赖自检（Docker 环境不需要本脚本；本机缺依赖时尝试用户级安装）

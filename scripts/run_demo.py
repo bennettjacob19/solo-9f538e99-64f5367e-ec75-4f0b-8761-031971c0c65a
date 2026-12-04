@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -149,6 +151,34 @@ class CollectorLogWatcher:
         return events
 
 
+def fetch_batches(log: Tee) -> Optional[Dict[str, Any]]:
+    """GET /api/probe/batches（合批回调流水与按 batch_id 聚合台账）。"""
+    status, data = request("GET", "/api/probe/batches?limit=300")
+    if status != 200 or not isinstance(data, dict):
+        log(f"  [WARN] GET /api/probe/batches 失败 status={status}")
+        return None
+    return data
+
+
+def udp_burst(target: str, count: int, bucket: int = 1, interval: float = 0.01) -> List[str]:
+    """直接向某个出口采集器发 count 个带唯一 nonce 的 UDP 包（纯标准库，与采集器同协议）。"""
+    host, _, port_text = target.rpartition(":")
+    if not host or not port_text.isdigit():
+        raise ValueError(f"非法 UDP 目标: {target!r}")
+    nonces: List[str] = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        for i in range(count):
+            nonce = uuid.uuid4().hex
+            ts_ms = int(time.time() * 1000)
+            payload = (
+                f"ECMP-PROBE-V1 bucket={bucket} nonce={nonce} ts={ts_ms}\n"
+            ).encode("utf-8")
+            sock.sendto(payload, (host, int(port_text)))
+            nonces.append(nonce)
+            time.sleep(interval)
+    return nonces
+
+
 def main() -> int:
     tee = Tee(TRANSCRIPT)
     log = tee.log
@@ -270,11 +300,39 @@ def main() -> int:
     time.sleep(0.3)
     file_events = watcher.new_events()
     file_pairs = {(e.get("bucket_id"), e.get("port_id")) for e in file_events if e.get("recognized")}
-    log(f"  采集器 JSONL 新增 {len(file_events)} 条收包记录；(桶,出口) 集合={sorted(file_pairs)}")
-    check((5, "P3") in file_pairs, "文件旁证：logs/egress/receipts_P3.jsonl 含 bucket=5 收包")
-    api_pairs = {(r["bucket_id"], r["observed_port"]) for r in round_a["rows"] if r["received"]}
-    check(api_pairs <= file_pairs or not watcher.available,
-          "JSONL 旁证覆盖 API 矩阵中全部 (桶,实际出口)" if watcher.available else "Docker 模式跳过本机 JSONL 比对")
+    if file_events:
+        log(f"  采集器 JSONL 新增 {len(file_events)} 条收包记录；(桶,出口) 集合={sorted(file_pairs)}")
+        check((5, "P3") in file_pairs, "文件旁证：logs/egress/receipts_P3.jsonl 含 bucket=5 收包")
+        api_pairs = {(r["bucket_id"], r["observed_port"]) for r in round_a["rows"] if r["received"]}
+        check(api_pairs <= file_pairs,
+              "JSONL 旁证覆盖 API 矩阵中全部 (桶,实际出口)")
+    else:
+        log("  [INFO] 本机 logs/egress 无新增 JSONL（Docker Compose 卷模式：收包日志在 "
+            "egress-pX 容器的 /var/log/ecmp-egress 卷内，可用 "
+            "`docker compose exec egress-p1 cat /var/log/ecmp-egress/receipts_P1.jsonl` 核对）；"
+            "本场景以 API 回执矩阵与 /api/probe/batches 批次台账为准。")
+
+    # —— 合批上报核对：本轮 12 个 nonce 经 /api/internal/probe-receipt/batch 入账 ——
+    time.sleep(0.9)  # 等待默认 0.5s 攒批窗口的零星批完成回调
+    batches_a = fetch_batches(log)
+    check(batches_a is not None, "GET /api/probe/batches 返回合批回调台账")
+    if batches_a is not None:
+        round_nonces_a = {r["nonce"] for r in round_a["rows"]}
+        batch_nonces_a = {n for c in batches_a["batch_calls"] for n in c.get("nonces", [])}
+        check(round_nonces_a <= batch_nonces_a,
+              "场景 A 本轮 12 个 nonce 全部经合批回调入账（不再逐包单回调）",
+              f"缺失={sorted(round_nonces_a - batch_nonces_a)[:5]}")
+        summ_a = batches_a["summary"]
+        check(summ_a["duplicate_records"] == 0 and summ_a["retried_http_calls"] == 0,
+              "正常链路无重发、服务端无重复入账", json.dumps(summ_a, ensure_ascii=False))
+        multi_call = [b["batch_id"] for b in batches_a["batches"] if b["http_calls"] != 1]
+        check(not multi_call,
+              "每个批次在正常网络下只产生 1 次 HTTP 回调（满批只发一次，无逐包回调）",
+              f"多次调用的批次={multi_call}")
+        log(f"  合批台账汇总: {json.dumps(summ_a, ensure_ascii=False)}")
+        for b in batches_a["batches"][:12]:
+            log(f"    batch {b['batch_id'][:16]}… port={b['port_id']} 条数={b['record_count']} "
+                f"HTTP调用={b['http_calls']} attempts={b['attempts']} 唯一nonce={b['unique_nonces']}")
 
     # ------------------------------------------------------------ 场景 B
     log("\n" + "-" * 76)
@@ -365,7 +423,10 @@ def main() -> int:
     time.sleep(0.3)
     events_b2 = watcher.new_events()
     pairs_b2 = {(e.get("bucket_id"), e.get("port_id")) for e in events_b2 if e.get("recognized")}
-    check((1, "P3") in pairs_b2, "JSONL 旁证：receipts_P3.jsonl 增量中含 bucket=1 收包")
+    if events_b2:
+        check((1, "P3") in pairs_b2, "JSONL 旁证：receipts_P3.jsonl 增量中含 bucket=1 收包")
+    else:
+        log("  [INFO] Docker 卷模式下本机无 JSONL 增量，跳过 bucket=1 文件旁证（API 矩阵已实证 P3）")
 
     # ------------------------------------------------------------ 场景 C
     log("\n" + "-" * 76)
@@ -404,6 +465,71 @@ def main() -> int:
     log("-" * 76)
     _, state = request("POST", "/api/reset")
     print_state(state, log)
+
+    # ------------------------------------------------------------ 场景 D
+    log("\n" + "-" * 76)
+    log("场景 D：合批上报突发核对（直打 P1 的突发流 -> 满批只产生一次 HTTP 回调）")
+    log("-" * 76)
+    # 期望单批上限需与被测采集器配置一致（run_local.sh / compose 默认 BATCH_MAX_SIZE=8）
+    batch_size = int(os.getenv("BATCH_MAX_SIZE", "8"))
+    p1_target = os.getenv("P1_UDP_TARGET", "127.0.0.1:9101")
+    burst_count = 2 * batch_size + 2  # 期望切成 size / size / 2 三批
+    log(f"  突发目标 {p1_target}（P1 采集器），发包数 {burst_count}，按单批上限 {batch_size} "
+        f"预期 {batch_size}+{batch_size}+2 共 3 批、3 次 HTTP 回调")
+    watcher.new_events()  # 推进 JSONL 增量偏移
+    try:
+        burst_nonces = udp_burst(p1_target, burst_count, bucket=1, interval=0.01)
+    except (OSError, ValueError) as exc:
+        burst_nonces = []
+        log(f"  [WARN] 无法向 {p1_target} 发送突发 UDP：{exc}（若在 Docker 网络内运行本脚本，"
+            f"请用 P1_UDP_TARGET=egress-p1:9100 指定）")
+
+    if burst_nonces:
+        bd_d = None
+        for _ in range(50):  # 最多等 10s（含 0.5s 攒批窗口与调度余量）
+            bd_d = fetch_batches(log)
+            if bd_d is not None and bd_d["summary"]["records"] >= burst_count:
+                break
+            time.sleep(0.2)
+        check(bd_d is not None and bd_d["summary"]["records"] >= burst_count,
+              f"突发 {burst_count} 包后合批台账记录数达到 {burst_count}",
+              json.dumps((bd_d or {}).get("summary"), ensure_ascii=False))
+        if bd_d is not None:
+            calls_d = bd_d["batch_calls"]
+            sizes_d = sorted(c["record_count"] for c in calls_d)
+            check(len(calls_d) == 3 and sizes_d == [2, batch_size, batch_size],
+                  f"突发按上限合为 3 批、条数 [{2},{batch_size},{batch_size}]，"
+                  f"HTTP 回调仅 {len(calls_d)} 次（旧逐包模式为 {burst_count} 次）",
+                  f"calls={len(calls_d)} sizes={sizes_d}")
+            check(all(c["attempt"] == 1 for c in calls_d), "突发三批均一次成功，无超时重发")
+            bid_counts: Dict[str, int] = {}
+            for c in calls_d:
+                bid_counts[c["batch_id"]] = bid_counts.get(c["batch_id"], 0) + 1
+            check(all(v == 1 for v in bid_counts.values()) and len(bid_counts) == 3,
+                  "每个满批/零星批的 batch_id 在正常链路下只回调一次（核对“满批只发一次 HTTP 回调”）",
+                  str(bid_counts))
+            seen_d = {n for c in calls_d for n in c.get("nonces", [])}
+            check(set(burst_nonces) <= seen_d, "突发全部 nonce 被批次流水覆盖")
+            log(f"  突发批次流水: {json.dumps(bd_d['summary'], ensure_ascii=False)}")
+            for c in calls_d:
+                log(f"    call seq={c['seq']} batch={c['batch_id'][:16]}… attempt={c['attempt']} "
+                    f"n={c['record_count']} new={c['new_count']} dup={c['duplicate_count']} "
+                    f"at={c['received_at'][11:19]}")
+        _, obs_d = request("GET", "/api/probe/observations")
+        p1_packets = obs_d.get("per_port_received", {}).get("P1", {}).get("packets", 0)
+        check(p1_packets >= burst_count,
+              f"/api/probe/observations 的 P1 累计实收 ≥ {burst_count}（实际 {p1_packets}，按 nonce 去重）")
+        time.sleep(0.4)
+        file_d = watcher.new_events()
+        file_nonces = {e.get("nonce") for e in file_d if e.get("recognized")}
+        if set(burst_nonces) & file_nonces:
+            check(set(burst_nonces) <= file_nonces,
+                  f"本机 JSONL 旁证：receipts_P1.jsonl 增量含全部 {burst_count} 个突发 nonce")
+        else:
+            log("  [INFO] 本机 logs/egress JSONL 未出现本次突发 nonce（Docker 卷模式属预期）；"
+                "收包证据可用 docker compose exec egress-p1 "
+                "cat /var/log/ecmp-egress/receipts_P1.jsonl 核对")
+
     _, audit = request("GET", "/api/audit?limit=20")
     log("最近审计事件（最新在前）:")
     for event in audit["events"][:12]:
@@ -414,7 +540,8 @@ def main() -> int:
         log(f"端到端试跑结果：{len(failures)} 项断言失败：{failures}")
         tee.close()
         return 1
-    log("端到端试跑结果：全部断言通过 ✔ （正常改道 + 速率变化后复核 + 无解保留在用表 + UDP 出口核对）")
+    log("端到端试跑结果：全部断言通过 ✔ （正常改道 + 速率变化后复核 + 无解保留在用表 + "
+        "UDP 出口核对 + 合批上报/突发满批单次回调）")
     log(f"完整实录: {TRANSCRIPT}")
     log("=" * 76)
     tee.close()

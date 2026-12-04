@@ -164,12 +164,20 @@
     <!-- UDP 探测 -->
     <section class="card half">
       <h2>📡 带桶号 UDP 探测核对</h2>
-      <p class="hint">按<b>当前在用表</b>把 <span class="mono">ECMP-PROBE-V1 bucket=n nonce=…</span> 发往三个出口采集器（P1:9101 / P2:9102 / P3:9103，容器内 9100），采集器实际收包后回调汇总。</p>
+      <p class="hint">按<b>当前在用表</b>把 <span class="mono">ECMP-PROBE-V1 bucket=n nonce=…</span> 发往三个出口采集器（P1:9101 / P2:9102 / P3:9103，容器内 9100）。采集器把同一口的实收回执<b>合批</b>回调（满批立即发、零星批最多等一个攒批时限、每口最多两批在途、超时原批重发一次且按 nonce 幂等入账）。</p>
       <div class="actions">
         <button class="btn primary" id="btn-probe" onclick="runProbe()">发送一轮 12 桶探测并核对</button>
         <button class="btn" onclick="loadObservations()">查看累计观测</button>
+        <button class="btn" onclick="loadBatches()">查看合批回调台账</button>
       </div>
       <div id="probe-box" class="plan-box"><span class="muted">尚未探测。</span></div>
+    </section>
+
+    <!-- 合批回调台账 -->
+    <section class="card">
+      <h2>📦 出口回执合批回调台账 <button class="btn" style="margin-left:auto;padding:4px 10px" onclick="loadBatches()">刷新</button></h2>
+      <p class="hint">数据来自 <span class="mono">GET /api/probe/batches</span>：每次 HTTP 批量回调一条流水（重发会出现同 batch_id、attempt 递增）；按 batch_id 聚合可核对“正常满批只发一次”与重发去重。参数（单批条数/攒批时间/待报上限）在采集器侧由 <span class="mono">BATCH_MAX_SIZE / BATCH_MAX_WAIT_SECONDS / PENDING_MAX</span> 等环境变量配置。</p>
+      <div id="batches-box" class="plan-box"><span class="muted">加载中…</span></div>
     </section>
 
     <!-- 审计 -->
@@ -413,6 +421,7 @@ async function runProbe(){
     const {status,data} = await api("/api/probe/round",{method:"POST",body:JSON.stringify({wait_seconds:4})});
     if(status>=400) throw new Error(extractErr(data));
     renderRound(data);
+    loadBatches();
     banner(data.all_matched?`✔ UDP 探测核对：${data.matched}/${data.total} 个桶的实际收包出口与在用表一致。`
                            :`⚠️ UDP 探测存在不一致或无回执（${data.matched}/${data.total}），请检查采集器。`,
             data.all_matched?"ok":"err", 9000);
@@ -428,6 +437,48 @@ async function loadObservations(){
       observed_buckets_by_port: Object.fromEntries(PORT_IDS.map(p=>[p,Object.keys(data.per_port_received[p].buckets).map(Number)]))}); }
     else banner("暂无探测记录，请先发送一轮探测。","info");
   }catch(e){ banner("读取观测失败："+e.message,"err"); }
+}
+
+function renderBatches(d){
+  const box = document.getElementById("batches-box");
+  const s = d.summary || {};
+  const chips = [
+    `<span class="chip">HTTP 回调次数 <b>${s.http_calls??0}</b></span>`,
+    `<span class="chip">批次总数 <b>${(d.batches||[]).length}</b></span>`,
+    `<span class="chip">回执记录条数 <b>${s.records??0}</b></span>`,
+    `<span class="chip">新增入账 <b style="color:var(--ok)">${s.new_receipts??0}</b></span>`,
+    `<span class="chip">重发去重 <b style="color:${(s.duplicate_records||0)?'var(--warn)':'inherit'}">${s.duplicate_records??0}</b></span>`,
+    `<span class="chip">重发 HTTP 调用 <b style="color:${(s.retried_http_calls||0)?'var(--warn)':'inherit'}">${s.retried_http_calls??0}</b></span>`,
+  ].join("");
+  const calls = (d.batch_calls||[]).slice(0, 30);
+  const rows = calls.map(c=>`
+    <tr>
+      <td class="mono muted">#${c.seq} ${esc((c.received_at||"").slice(11,19))}</td>
+      <td><span class="port-tag ${c.port_id}">${c.port_id}</span></td>
+      <td class="mono">${esc(String(c.batch_id).slice(0,18))}…</td>
+      <td class="num">${c.attempt>1?`<span class="tag-warn">${c.attempt}（重发）</span>`:`${c.attempt}`}</td>
+      <td class="num"><b>${c.record_count}</b></td>
+      <td class="num tag-ok">+${c.new_count}</td>
+      <td class="num ${c.duplicate_count? 'tag-warn':'muted'}">${c.duplicate_count}</td>
+    </tr>`).join("");
+  box.innerHTML = `
+    <div class="kv">${chips}</div>
+    ${calls.length ? `<table><thead><tr><th>时间/序号</th><th>出口</th><th>batch_id</th><th class="num">attempt</th>
+      <th class="num">本批条数</th><th class="num">新入账</th><th class="num">重复</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <p class="hint" style="margin-top:8px">同一 batch_id 出现 attempt=2 即采集器超时重发原批；“重复”列是服务端按 nonce 幂等去重的条数，实收只入账一次。完整台账见 <a href="/api/probe/batches" target="_blank">/api/probe/batches</a>。</p>`
+    : '<span class="muted">暂无合批回调：发送一轮探测或用 scripts/udp_probe.py 向 9101-9103 发包后刷新。</span>'}`;
+}
+
+async function loadBatches(){
+  try{
+    const {status,data} = await api("/api/probe/batches?limit=100");
+    if(status>=400) throw new Error("HTTP "+status);
+    renderBatches(data);
+  }catch(e){
+    document.getElementById("batches-box").innerHTML =
+      `<span class="tag-bad">合批台账加载失败：${esc(e.message)}</span>`;
+  }
 }
 
 const TYPE_CN = {
@@ -463,9 +514,10 @@ async function resetAll(){
     currentPlan=null;
     document.getElementById("plan-box").innerHTML='<span class="muted">尚未生成方案。</span>';
     document.getElementById("probe-box").innerHTML='<span class="muted">尚未探测。</span>';
+    document.getElementById("batches-box").innerHTML='<span class="muted">重置后暂无合批回调。</span>';
     document.getElementById("btn-verify").disabled=true;
     document.getElementById("btn-confirm").disabled=true;
-    renderState(data); loadAudit(); loadHealth();
+    renderState(data); loadAudit(); loadHealth(); loadBatches();
     banner("✔ 已恢复种子基线：P1 超载（桶1-5=500 > 400），改道上限 300。","ok");
   }catch(e){ banner("重置失败："+e.message,"err"); }
 }
@@ -473,8 +525,10 @@ async function resetAll(){
 buildRateInputs();
 loadState();
 loadAudit();
+loadBatches();
 setInterval(loadHealth, 5000);
 setInterval(loadAudit, 15000);
+setInterval(loadBatches, 10000);
 </script>
 </body>
 </html>

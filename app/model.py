@@ -116,7 +116,7 @@ class ProbeRoundIn(BaseModel):
 
 
 class ReceiptIn(BaseModel):
-    """出口 UDP 采集器收到探测包后回调的回执。"""
+    """出口 UDP 采集器收到探测包后回调的单条回执（单条接口继续可用）。"""
 
     port_id: str = Field(..., description="实际收到包的出口 P1/P2/P3")
     bucket_id: StrictInt
@@ -136,4 +136,61 @@ class ReceiptIn(BaseModel):
     def _validate_bucket(cls, value: int) -> int:
         if isinstance(value, bool) or value not in BUCKET_IDS:
             raise ValueError(f"桶号必须在 1..12 之间: {value}")
+        return value
+
+
+class BatchReceiptRecordIn(BaseModel):
+    """合批回调中的单条回执记录（字段与单条 ReceiptIn 一致）。"""
+
+    port_id: str = Field(..., description="实际收到包的出口 P1/P2/P3")
+    bucket_id: StrictInt
+    nonce: str = Field(..., min_length=4, max_length=64)
+    collector_ts_ms: Optional[StrictInt] = None
+    raw: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("port_id")
+    @classmethod
+    def _validate_port(cls, value: str) -> str:
+        if value not in PORT_IDS:
+            raise ValueError(f"port_id 必须是 P1/P2/P3: {value!r}")
+        return value
+
+    @field_validator("bucket_id", mode="before")
+    @classmethod
+    def _validate_bucket(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("bucket_id 必须是整数，不能是布尔值")
+        if isinstance(value, int) and value not in BUCKET_IDS:
+            raise ValueError(f"桶号必须在 1..12 之间: {value}")
+        return value
+
+
+class BatchReceiptIn(BaseModel):
+    """同一出口的多条实收回执合批上报。
+
+    - ``batch_id`` 由采集器为每个封批生成；超时重发**原批**时 batch_id 与 records 不变，
+      仅 ``attempt`` 递增，服务端按 nonce 幂等入账（同批只入账一次）。
+    - 鉴权与单条接口相同：``X-Probe-Token``。
+    """
+
+    port_id: str = Field(..., description="本批所属出口 P1/P2/P3（与每条记录一致）")
+    batch_id: str = Field(..., min_length=4, max_length=80, description="采集器生成的批次 ID，重发不变")
+    attempt: StrictInt = Field(default=1, ge=1, le=5, description="HTTP 尝试序号：1 首次，2 为原批重发")
+    batch_ts_ms: Optional[StrictInt] = Field(default=None, description="采集器封批/发送时的毫秒时间戳")
+    records: List[BatchReceiptRecordIn] = Field(
+        ..., min_length=1, max_length=1024, description="本批回执（单批条数上限由采集器配置）"
+    )
+
+    @field_validator("port_id")
+    @classmethod
+    def _validate_port(cls, value: str) -> str:
+        if value not in PORT_IDS:
+            raise ValueError(f"port_id 必须是 P1/P2/P3: {value!r}")
+        return value
+
+    @field_validator("attempt", mode="before")
+    @classmethod
+    def _reject_bool_attempt(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("attempt 必须是整数，不能是布尔值")
         return value

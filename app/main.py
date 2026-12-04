@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from .model import (
     BUCKET_IDS,
     PORT_IDS,
+    BatchReceiptIn,
     BatchRatesIn,
     ConstraintsIn,
     ProbeRoundIn,
@@ -302,7 +303,7 @@ def probe_round(body: ProbeRoundIn) -> Dict[str, Any]:
 @app.post(
     "/api/internal/probe-receipt",
     tags=["03-UDP探测核对"],
-    summary="出口采集器收到 UDP 包后的内部回执回调",
+    summary="出口采集器收到 UDP 包后的内部回执回调（单条接口，继续可用）",
     dependencies=[Depends(_check_internal_token)],
 )
 def probe_receipt(body: ReceiptIn) -> Dict[str, Any]:
@@ -314,6 +315,31 @@ def probe_receipt(body: ReceiptIn) -> Dict[str, Any]:
         raw=body.raw,
     )
     return {"ok": True, "receipt": receipt}
+
+
+@app.post(
+    "/api/internal/probe-receipt/batch",
+    tags=["03-UDP探测核对"],
+    summary="出口采集器同口实收回执的合批回调（满批即发/攒批超时发；超时重发原批一次，按 nonce 幂等入账）",
+    dependencies=[Depends(_check_internal_token)],
+)
+def probe_receipt_batch(body: BatchReceiptIn) -> Dict[str, Any]:
+    return store.record_batch_receipts(
+        port_id=body.port_id,
+        batch_id=body.batch_id,
+        attempt=body.attempt,
+        batch_ts_ms=body.batch_ts_ms,
+        records=[record.model_dump() for record in body.records],
+    )
+
+
+@app.get(
+    "/api/probe/batches",
+    tags=["03-UDP探测核对"],
+    summary="查看合批回调流水、按 batch_id 聚合的 HTTP 调用次数与重发去重情况（核对“满批只发一次”）",
+)
+def probe_batches(limit: int = 100) -> Dict[str, Any]:
+    return store.batch_view(limit)
 
 
 @app.get(

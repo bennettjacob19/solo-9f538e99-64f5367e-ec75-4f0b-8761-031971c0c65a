@@ -67,6 +67,18 @@ class Store:
         self.audit_events: List[Dict[str, Any]] = []
         self._audit_seq = 0
 
+        # 合批回调流水与按 batch_id 聚合的重发/去重台账（内存态，与 receipts 同级）
+        self.batch_calls: List[Dict[str, Any]] = []
+        self.batch_index: Dict[str, Dict[str, Any]] = {}
+        self._batch_seq = 0
+        self.batch_totals: Dict[str, int] = {
+            "http_calls": 0,
+            "records": 0,
+            "new_receipts": 0,
+            "duplicate_records": 0,
+            "retried_http_calls": 0,
+        }
+
         self._ensure_data_dir()
         self._persist_locked()
         self._audit_locked("system_start", {"state_file": str(self.state_file) if self.state_file else None})
@@ -265,6 +277,11 @@ class Store:
             self.probes.clear()
             self.receipts.clear()
             self.last_round = []
+            self.batch_calls.clear()
+            self.batch_index.clear()
+            self._batch_seq = 0
+            for key in self.batch_totals:
+                self.batch_totals[key] = 0
             self._persist_locked()
             self._audit_locked("reset_to_seed", {"reason": "operator/demo reset"})
             return self.state_view()
@@ -489,6 +506,127 @@ class Store:
                 self.probes[nonce]["receipt"] = receipt
             return receipt
 
+    def record_batch_receipts(
+        self,
+        *,
+        port_id: str,
+        batch_id: str,
+        attempt: int,
+        batch_ts_ms: Optional[int],
+        records: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """合批回调入账。
+
+        幂等语义：同一 batch_id 的原批超时重发时 records（含 nonce）完全相同；
+        已存在的 nonce 计为 duplicate 且 receipts 中仍只有一条，
+        因此“同批只入账一次”，探测轮矩阵不会因重发而重复计数。
+        每次 HTTP 调用（含重发）都在 batch_calls 留一条流水，供核对回调次数。
+        """
+        with self.lock:
+            self._batch_seq += 1
+            received_at = now_iso()
+            call_nonces: List[str] = []
+            new_count = 0
+            duplicate_count = 0
+            for rec in records:
+                nonce = str(rec["nonce"])
+                call_nonces.append(nonce)
+                if nonce in self.receipts:
+                    duplicate_count += 1
+                else:
+                    new_count += 1
+                receipt = {
+                    "port_id": rec.get("port_id") or port_id,
+                    "bucket_id": int(rec["bucket_id"]),
+                    "nonce": nonce,
+                    "collector_ts_ms": rec.get("collector_ts_ms"),
+                    "received_at": received_at,
+                    "raw": rec.get("raw"),
+                    "via_batch_id": batch_id,
+                }
+                self.receipts[nonce] = receipt
+                if nonce in self.probes:
+                    self.probes[nonce]["receipt"] = receipt
+
+            call = {
+                "seq": self._batch_seq,
+                "received_at": received_at,
+                "port_id": port_id,
+                "batch_id": batch_id,
+                "attempt": int(attempt),
+                "batch_ts_ms": batch_ts_ms,
+                "record_count": len(records),
+                "new_count": new_count,
+                "duplicate_count": duplicate_count,
+                "nonces": call_nonces,
+            }
+            self.batch_calls.append(call)
+            if len(self.batch_calls) > 300:
+                self.batch_calls = self.batch_calls[-300:]
+
+            agg = self.batch_index.get(batch_id)
+            if agg is None:
+                agg = {
+                    "batch_id": batch_id,
+                    "port_id": port_id,
+                    "first_seen_at": received_at,
+                    "last_seen_at": received_at,
+                    "http_calls": 0,
+                    "attempts": [],
+                    "record_count": len(records),
+                    "unique_nonces": len(set(call_nonces)),
+                    "duplicate_records": 0,
+                    "last_new_count": new_count,
+                }
+                self.batch_index[batch_id] = agg
+            agg["last_seen_at"] = received_at
+            agg["http_calls"] += 1
+            agg["attempts"].append(int(attempt))
+            agg["duplicate_records"] += duplicate_count
+            agg["last_new_count"] = new_count
+
+            self.batch_totals["http_calls"] += 1
+            self.batch_totals["records"] += len(records)
+            self.batch_totals["new_receipts"] += new_count
+            self.batch_totals["duplicate_records"] += duplicate_count
+            if int(attempt) > 1:
+                self.batch_totals["retried_http_calls"] += 1
+
+            return {
+                "ok": True,
+                "batch_id": batch_id,
+                "attempt": int(attempt),
+                "received_records": len(records),
+                "accepted_new": new_count,
+                "duplicated": duplicate_count,
+                "batch_http_calls_seen": agg["http_calls"],
+            }
+
+    def batch_summary_locked(self) -> Dict[str, int]:
+        return dict(self.batch_totals)
+
+    def batch_view(self, limit: int = 100) -> Dict[str, Any]:
+        with self.lock:
+            limit = max(1, min(int(limit), 300))
+            calls = [dict(c) for c in reversed(self.batch_calls[-limit:])]
+            batches = [
+                dict(b)
+                for b in sorted(
+                    self.batch_index.values(),
+                    key=lambda b: (b["last_seen_at"], b["batch_id"]),
+                    reverse=True,
+                )[:limit]
+            ]
+            return {
+                "summary": self.batch_summary_locked(),
+                "batch_calls": calls,
+                "batches": batches,
+                "note": (
+                    "batch_calls 为每次 HTTP 回调流水（重发会出现同 batch_id 多条、attempt 递增）；"
+                    "batches 按 batch_id 聚合，duplicate_records>0 表示原批重发后服务端幂等去重。"
+                ),
+            }
+
     def receipts_ready(self, nonces: List[str]) -> bool:
         with self.lock:
             return all(nonce in self.receipts for nonce in nonces)
@@ -541,6 +679,7 @@ class Store:
                 "last_round": json.loads(json.dumps(self.last_round, ensure_ascii=False)),
                 "per_port_received": per_port,
                 "recent_receipts": list(reversed(recent)),
+                "batch_summary": self.batch_summary_locked(),
             }
 
 
