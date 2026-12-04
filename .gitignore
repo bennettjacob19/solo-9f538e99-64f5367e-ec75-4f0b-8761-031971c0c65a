@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 运行期状态与日志（演练数据由 /api/reset 恢复种子）
+/data/
+data/
+logs/
+artifacts/
+
+# 本地环境
+.env
+*.local
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store

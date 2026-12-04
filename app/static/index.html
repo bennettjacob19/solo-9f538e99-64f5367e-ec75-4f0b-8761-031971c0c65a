@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ECMP 哈希桶改道演练台</title>
+<style>
+  :root {
+    --bg:#0f172a; --panel:#1e293b; --panel2:#273449; --line:#334155;
+    --txt:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e;
+    --warn:#f59e0b; --bad:#ef4444; --move:#a78bfa;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:linear-gradient(180deg,#0b1226,#0f172a 240px); color:var(--txt); font-size:14px; }
+  a { color:var(--accent); text-decoration:none; }
+  header { padding:18px 24px 10px; display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
+  header h1 { font-size:20px; margin:0; letter-spacing:.5px; }
+  header .sub { color:var(--muted); width:100%; font-size:13px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px;
+            background:var(--panel2); border:1px solid var(--line); font-size:12px; color:var(--muted); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .dot.off { background:var(--bad); box-shadow:0 0 8px var(--bad); }
+  .links { margin-left:auto; display:flex; gap:10px; }
+  .btn { appearance:none; border:1px solid var(--line); background:var(--panel2); color:var(--txt);
+         padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; transition:.15s; }
+  .btn:hover { border-color:var(--accent); color:#fff; }
+  .btn.primary { background:#0369a1; border-color:#0ea5e9; color:#fff; font-weight:600; }
+  .btn.primary:hover { background:#0284c7; }
+  .btn.success { background:#15803d; border-color:#22c55e; color:#fff; font-weight:600; }
+  .btn.success:hover { background:#16a34a; }
+  .btn.danger { background:#7f1d1d; border-color:#ef4444; color:#fecaca; }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  main { padding:8px 24px 40px; max-width:1440px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(12,1fr); gap:16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px;
+          grid-column:span 12; }
+  .card.half { grid-column:span 6; }
+  .card.third { grid-column:span 4; }
+  @media (max-width:1100px){ .card.half,.card.third{ grid-column:span 12; } }
+  .card h2 { font-size:15px; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  .card .hint { color:var(--muted); font-size:12px; margin:0 0 12px; line-height:1.6; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { padding:7px 8px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  td.num,th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr:hover td { background:rgba(56,189,248,.05); }
+  .port-tag { display:inline-block; min-width:30px; text-align:center; padding:1px 8px; border-radius:6px;
+              font-weight:700; font-size:12px; background:#1e3a5f; color:#7dd3fc; border:1px solid #2b5a8a; }
+  .port-tag.P1 { background:#3b2330; color:#fda4af; border-color:#7f3a4d; }
+  .port-tag.P2 { background:#1e3a2f; color:#86efac; border-color:#2f6b4f; }
+  .port-tag.P3 { background:#3a3320; color:#fde68a; border-color:#7a6a2f; }
+  .tag-ok { color:var(--ok); font-weight:700; }
+  .tag-bad { color:var(--bad); font-weight:700; }
+  .tag-warn { color:var(--warn); font-weight:700; }
+  .bar { height:8px; background:#0b1226; border-radius:99px; overflow:hidden; min-width:90px; display:inline-block; width:120px; vertical-align:middle; }
+  .bar > i { display:block; height:100%; border-radius:99px; background:var(--accent); }
+  .bar > i.warn { background:var(--warn); }
+  .bar > i.bad { background:var(--bad); }
+  .rate-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin-bottom:12px; }
+  @media (max-width:700px){ .rate-grid{ grid-template-columns:repeat(3,1fr);} }
+  .rate-grid label { font-size:11px; color:var(--muted); display:block; }
+  .rate-grid input { width:100%; margin-top:3px; background:#0b1226; border:1px solid var(--line); color:var(--txt);
+                     border-radius:6px; padding:6px 8px; font-size:13px; }
+  .rate-grid input:focus { outline:none; border-color:var(--accent); }
+  .constraint-row { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; margin-bottom:12px; }
+  .constraint-row .field { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .constraint-row input { width:130px; background:#0b1226; border:1px solid var(--line); color:var(--txt);
+                          border-radius:6px; padding:8px 10px; font-size:14px; }
+  .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:6px; }
+  #banner { margin:0 24px 12px; max-width:1392px; }
+  .alert { padding:10px 14px; border-radius:10px; margin-bottom:8px; font-size:13px; line-height:1.6;
+           border:1px solid; white-space:pre-wrap; }
+  .alert.info { background:#0c2a44; border-color:#1d5d8a; color:#bae6fd; }
+  .alert.ok { background:#0f2e1d; border-color:#1f7a4d; color:#bbf7d0; }
+  .alert.err { background:#3b1414; border-color:#991b1b; color:#fecaca; }
+  .plan-box { margin-top:12px; border-top:1px dashed var(--line); padding-top:12px; }
+  .kv { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+  .chip { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:12px; }
+  .chip b { color:var(--accent); font-size:14px; }
+  .reason { background:#3b1414; border:1px solid #991b1b; color:#fecaca; border-radius:8px;
+            padding:8px 12px; margin:6px 0; font-size:13px; line-height:1.6; }
+  .diag { background:#2b2410; border:1px solid #854d0e; color:#fde68a; border-radius:8px;
+          padding:8px 12px; margin:6px 0; font-size:13px; line-height:1.6; }
+  .audit-list { max-height:260px; overflow:auto; font-size:12px; }
+  .audit-item { padding:5px 4px; border-bottom:1px solid var(--line); display:grid;
+                grid-template-columns:52px 150px 150px 1fr; gap:8px; }
+  .audit-item .t { color:var(--muted); }
+  .audit-item .ty { color:var(--accent); font-weight:600; }
+  .audit-item .d { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .muted { color:var(--muted); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .pulse { animation:pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  footer { color:var(--muted); font-size:12px; text-align:center; padding:10px 0 30px; line-height:1.8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⚙️ ECMP 哈希桶改道演练台</h1>
+  <span class="badge"><span id="health-dot" class="dot"></span><span id="health-text">连接中…</span></span>
+  <span class="badge">预置 3 口 · 12 桶 · 整数 Mbps</span>
+  <div class="links">
+    <a class="btn" href="/docs" target="_blank">📘 Swagger /docs</a>
+    <a class="btn" href="/api/state" target="_blank">/api/state</a>
+  </div>
+  <div class="sub">流程：录入各桶实测速率 → 填写三口容量与改道上限 → 生成试排表 → 按最新速率+在用表复核 → 通过才整表生效 → 带桶号 UDP 探测核对实际出口。</div>
+</header>
+
+<div id="banner"></div>
+
+<main>
+  <div class="grid">
+    <!-- 端口状态 -->
+    <section class="card half">
+      <h2>🔌 三口容量与在用负载 <button class="btn" style="margin-left:auto;padding:4px 10px" onclick="loadState()">刷新</button></h2>
+      <p class="hint">负载按<b>当前在用表</b>与最新速率计算；红色为超载。容量在右侧参数区填写。</p>
+      <table>
+        <thead><tr><th>出口</th><th class="num">容量</th><th class="num">在用负载</th><th class="num">余量</th><th>利用率</th><th>状态</th></tr></thead>
+        <tbody id="ports-body"><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
+      </table>
+      <div id="overload-note"></div>
+    </section>
+
+    <!-- 参数录入 -->
+    <section class="card half">
+      <h2>📝 参数录入（整数 Mbps）</h2>
+      <p class="hint">与 /docs 的 PUT /api/buckets/rates、PUT /api/constraints 等价。</p>
+      <div class="rate-grid" id="rate-grid"></div>
+      <div class="constraint-row">
+        <div class="field">P1 容量 (Mbps)<input id="cap-P1" type="number" step="1" min="0"></div>
+        <div class="field">P2 容量 (Mbps)<input id="cap-P2" type="number" step="1" min="0"></div>
+        <div class="field">P3 容量 (Mbps)<input id="cap-P3" type="number" step="1" min="0"></div>
+        <div class="field">改道流量上限 (Mbps)<input id="reroute-cap" type="number" step="1" min="0"></div>
+      </div>
+      <div class="actions">
+        <button class="btn primary" onclick="saveRates()">💾 保存 12 桶实测速率</button>
+        <button class="btn primary" onclick="saveConstraints()">💾 保存容量与改道上限</button>
+      </div>
+    </section>
+
+    <!-- 在用转发表 -->
+    <section class="card half">
+      <h2>🗂️ 当前在用转发表（每桶只走一口）</h2>
+      <p class="hint">表版本 <b id="table-version">-</b>；确认生效时整表原子替换。</p>
+      <table>
+        <thead><tr><th>桶号</th><th class="num">实测速率</th><th>在用出口</th><th class="num">占该口</th></tr></thead>
+        <tbody id="buckets-body"></tbody>
+      </table>
+    </section>
+
+    <!-- 试排 -->
+    <section class="card half">
+      <h2>🧮 试排表与确认</h2>
+      <p class="hint">求解 3¹² 种整表，硬约束：端口容量 + 改道上限；目标：改道流量最小、桶数最少、负载最均衡。</p>
+      <div class="actions">
+        <button class="btn primary" id="btn-plan" onclick="createPlan()">① 生成试排表</button>
+        <button class="btn" id="btn-verify" onclick="verifyPlan()" disabled>② 仅复核</button>
+        <button class="btn success" id="btn-confirm" onclick="confirmPlan()" disabled>③ 复核并确认生效</button>
+      </div>
+      <div id="plan-box" class="plan-box"><span class="muted">尚未生成方案。</span></div>
+    </section>
+
+    <!-- UDP 探测 -->
+    <section class="card half">
+      <h2>📡 带桶号 UDP 探测核对</h2>
+      <p class="hint">按<b>当前在用表</b>把 <span class="mono">ECMP-PROBE-V1 bucket=n nonce=…</span> 发往三个出口采集器（P1:9101 / P2:9102 / P3:9103，容器内 9100），采集器实际收包后回调汇总。</p>
+      <div class="actions">
+        <button class="btn primary" id="btn-probe" onclick="runProbe()">发送一轮 12 桶探测并核对</button>
+        <button class="btn" onclick="loadObservations()">查看累计观测</button>
+      </div>
+      <div id="probe-box" class="plan-box"><span class="muted">尚未探测。</span></div>
+    </section>
+
+    <!-- 审计 -->
+    <section class="card half">
+      <h2>🧾 审计日志与重置</h2>
+      <div class="actions">
+        <button class="btn" onclick="loadAudit()">刷新审计</button>
+        <button class="btn danger" onclick="resetAll()">↺ 恢复种子基线</button>
+      </div>
+      <div id="audit-box" class="audit-list plan-box"><span class="muted">加载中…</span></div>
+    </section>
+  </div>
+  <footer>
+    ECMP 哈希桶改道本地演练 · FastAPI + 原生 UDP 采集器 · 数据仅保存在本机 / 容器卷<br>
+    交付物：docker compose up --build 后访问 http://localhost:8000/ 与 /docs
+  </footer>
+</main>
+
+<script>
+const PORT_IDS = ["P1","P2","P3"];
+const BUCKETS = Array.from({length:12},(_,i)=>i+1);
+let currentPlan = null;
+
+function esc(s){ return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function banner(msg, type="info", stickyMs=6000){
+  const box = document.getElementById("banner");
+  const div = document.createElement("div");
+  div.className = "alert "+type; div.textContent = msg;
+  box.appendChild(div);
+  if (stickyMs) setTimeout(()=>div.remove(), stickyMs);
+}
+async function api(path, options={}){
+  const res = await fetch(path, {headers:{"Content-Type":"application/json"}, ...options});
+  let data = null;
+  try { data = await res.json(); } catch(e){}
+  return {status:res.status, data};
+}
+function intInput(id){ const v = document.getElementById(id).value.trim(); if(!/^\d+$/.test(v)) throw new Error(id+" 必须是非负整数"); return Number(v); }
+
+async function loadHealth(){
+  try {
+    const {data} = await api("/healthz");
+    document.getElementById("health-dot").className = "dot" + (data.status==="ok"?"":" off");
+    document.getElementById("health-text").textContent = "服务正常 · v"+data.table_version+" · "+(data.internal_token_required?"内部令牌已启用":"");
+  } catch(e){
+    document.getElementById("health-dot").className = "dot off";
+    document.getElementById("health-text").textContent = "服务不可达";
+  }
+}
+
+function buildRateInputs(){
+  const grid = document.getElementById("rate-grid");
+  grid.innerHTML = BUCKETS.map(b=>`<label>桶 ${b} 速率(Mbps)<input id="rate-${b}" type="number" step="1" min="0" value="100"></label>`).join("");
+}
+
+function renderState(s){
+  document.getElementById("table-version").textContent = "v"+s.table_version;
+  document.getElementById("reroute-cap").value = s.reroute_cap_mbps;
+  PORT_IDS.forEach(p=>{ const port=s.ports.find(x=>x.port_id===p); document.getElementById("cap-"+p).value = port.capacity_mbps; });
+  s.buckets.forEach(b=>{ document.getElementById("rate-"+b.bucket_id).value = b.rate_mbps; });
+
+  document.getElementById("ports-body").innerHTML = s.ports.map(p=>{
+    const cls = p.overloaded ? "bad" : (p.utilization_pct>=85 ? "warn" : "");
+    const status = p.overloaded ? '<span class="tag-bad">超载</span>' : (p.utilization_pct>=85 ? '<span class="tag-warn">高水位</span>' : '<span class="tag-ok">正常</span>');
+    return `<tr>
+      <td><span class="port-tag ${p.port_id}">${p.port_id}</span></td>
+      <td class="num">${p.capacity_mbps}</td>
+      <td class="num"><b>${p.load_mbps}</b></td>
+      <td class="num">${p.free_mbps}</td>
+      <td><span class="bar"><i class="${cls}" style="width:${Math.min(100,p.utilization_pct||0)}%"></i></span> ${p.utilization_pct??"-"}%</td>
+      <td>${status}</td></tr>`;
+  }).join("");
+  document.getElementById("overload-note").innerHTML = s.overloaded_ports.length
+    ? `<div class="alert err" style="margin-top:10px">⚠️ 当前在用表超载口：${s.overloaded_ports.join("、")}（总速率 ${s.total_rate_mbps} / 总容量 ${s.total_capacity_mbps} Mbps），需要生成改道试排。</div>`
+    : `<div class="alert ok" style="margin-top:10px">✔ 当前在用表三口均未超载。</div>`;
+
+  const loadByPort = {}; PORT_IDS.forEach(p=>loadByPort[p]=0);
+  s.buckets.forEach(b=>loadByPort[b.active_port]+=b.rate_mbps);
+  document.getElementById("buckets-body").innerHTML = s.buckets.map(b=>{
+    const cap = s.ports.find(p=>p.port_id===b.active_port).capacity_mbps;
+    const share = cap? Math.round(100*b.rate_mbps/cap):0;
+    return `<tr><td><b>桶 ${b.bucket_id}</b></td><td class="num">${b.rate_mbps}</td>
+      <td><span class="port-tag ${b.active_port}">${b.active_port}</span></td>
+      <td class="num muted">${b.rate_mbps}/${cap}（${share}%）</td></tr>`;
+  }).join("");
+}
+
+async function loadState(){
+  try { const {data} = await api("/api/state"); renderState(data); loadHealth(); }
+  catch(e){ banner("加载状态失败："+e.message,"err"); }
+}
+
+async function saveRates(){
+  try{
+    const rates = {};
+    BUCKETS.forEach(b=>{ rates[String(b)] = intInput("rate-"+b); });
+    const {status,data} = await api("/api/buckets/rates",{method:"POST",body:JSON.stringify({rates})});
+    if(status>=400) throw new Error(extractErr(data));
+    renderState(data); banner("✔ 已保存 12 桶实测速率（整数 Mbps），下一方案将按最新速率求解/复核。","ok");
+  }catch(e){ banner("保存速率失败："+e.message,"err"); }
+}
+
+async function saveConstraints(){
+  try{
+    const body = { capacities_mbps:{ P1:intInput("cap-P1"), P2:intInput("cap-P2"), P3:intInput("cap-P3") },
+                   reroute_cap_mbps: intInput("reroute-cap") };
+    const {status,data} = await api("/api/constraints",{method:"PUT",body:JSON.stringify(body)});
+    if(status>=400) throw new Error(extractErr(data));
+    renderState(data); banner("✔ 已保存三口容量与改道流量上限。","ok");
+  }catch(e){ banner("保存约束失败："+e.message,"err"); }
+}
+
+function extractErr(data){
+  if(!data) return "未知错误";
+  if(data.detail?.verification?.reasons) return data.detail.verification.reasons.join("；");
+  if(Array.isArray(data.detail)) return data.detail.map(d=>d.msg||JSON.stringify(d)).join("；");
+  if(typeof data.detail==="string") return data.detail;
+  return JSON.stringify(data);
+}
+
+function renderPlan(plan){
+  currentPlan = plan;
+  document.getElementById("btn-verify").disabled = !plan.feasible;
+  document.getElementById("btn-confirm").disabled = !plan.feasible;
+  const box = document.getElementById("plan-box");
+  if(!plan.feasible){
+    box.innerHTML = `<div class="diag"><b>❌ 无可行试排表（方案 ${esc(plan.plan_id)}）</b><br>${
+      (plan.diagnostics||[]).map(esc).join("<br>")}</div>
+      <p class="muted">按规则不产生试排表；确认流程不会执行，在用表保持不变。可调整速率/容量/改道上限后重新生成。</p>`;
+    return;
+  }
+  const t = plan.trial;
+  const rates = plan.snapshot.rates_mbps;
+  const rows = BUCKETS.map(b=>{
+    const from = plan.snapshot.active_table[String(b)];
+    const to = t.assignments[String(b)];
+    const moved = from!==to;
+    return `<tr style="${moved?'background:rgba(167,139,250,.10)':''}">
+      <td>桶 ${b}</td><td class="num">${rates[b]}</td>
+      <td><span class="port-tag ${from}">${from}</span></td>
+      <td>→</td><td><span class="port-tag ${to}">${to}</span></td>
+      <td>${moved?'<span class="tag-warn">改道</span>':'<span class="muted">不变</span>'}</td></tr>`;
+  }).join("");
+  const loadRows = PORT_IDS.map(p=>{
+    const load=t.port_loads_mbps[p], cap=t.port_capacities_mbps[p], util=t.port_utilization_pct[p];
+    const cls = load>cap?"bad":(util>=85?"warn":"");
+    return `<tr><td><span class="port-tag ${p}">${p}</span></td><td class="num">${cap}</td>
+      <td class="num"><b>${load}</b></td><td class="num">${cap-load}</td>
+      <td><span class="bar"><i class="${cls}" style="width:${Math.min(100,util||0)}%"></i></span> ${util}%</td>
+      <td>${load<=cap?'<span class="tag-ok">满足</span>':'<span class="tag-bad">超载</span>'}</td></tr>`;
+  }).join("");
+  box.innerHTML = `
+    <div class="kv">
+      <span class="chip">方案 <b class="mono">${esc(plan.plan_id)}</b></span>
+      <span class="chip">基于表版本 v${plan.base_table_version}</span>
+      <span class="chip">改道流量 <b>${t.moved_traffic_mbps}</b> Mbps</span>
+      <span class="chip">改道桶数 <b>${t.moved_bucket_count}</b></span>
+      <span class="chip">上限 ${plan.snapshot.reroute_cap_mbps} Mbps</span>
+      <span class="chip">搜索节点 ${t.search_nodes_visited}</span>
+    </div>
+    <p class="hint">改道明细：${t.rerouted_buckets.map(m=>`桶 ${m.bucket_id}（${m.rate_mbps}M）${m.from_port}→${m.to_port}`).join("；")||"无"}</p>
+    <table><thead><tr><th>桶</th><th class="num">速率</th><th>在用</th><th></th><th>试排</th><th>变化</th></tr></thead><tbody>${rows}</tbody></table>
+    <h3 style="font-size:13px;margin:14px 0 6px">各口预计负载（同时满足容量）</h3>
+    <table><thead><tr><th>出口</th><th class="num">容量</th><th class="num">预计负载</th><th class="num">余量</th><th>利用率</th><th>约束</th></tr></thead><tbody>${loadRows}</tbody></table>
+    <div id="verify-result"></div>`;
+}
+
+async function createPlan(){
+  const btn=document.getElementById("btn-plan"); btn.disabled=true; btn.textContent="求解中…";
+  try{
+    const {status,data} = await api("/api/plans",{method:"POST",body:JSON.stringify({label:"dashboard"})});
+    if(status>=400) throw new Error(extractErr(data));
+    renderPlan(data);
+    banner(data.feasible? `✔ 已生成可行试排表 ${data.plan_id}，请执行“仅复核”或“复核并确认生效”。`
+                        : "⚠️ 当前约束下无解，详见方案诊断；在用表不受影响。",
+            data.feasible?"ok":"err", 8000);
+  }catch(e){ banner("生成方案失败："+e.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent="① 生成试排表"; }
+}
+
+async function verifyPlan(){
+  if(!currentPlan) return;
+  const box=document.getElementById("verify-result");
+  box.innerHTML='<p class="muted">复核中…</p>';
+  const {status,data} = await api(`/api/plans/${currentPlan.plan_id}/verify`,{method:"POST"});
+  if(status>=400){ box.innerHTML=`<div class="reason">复核请求失败：${esc(extractErr(data))}</div>`; return; }
+  box.innerHTML = data.ok
+    ? `<div class="alert ok" style="margin-top:10px">✔ 最新速率 + 在用表复核通过：改道 ${data.moved_traffic_mbps} Mbps / ${data.moved_bucket_count} 桶，三口容量均满足（版本匹配=${data.version_matches_base}）。可确认生效。</div>`
+    : `<div class="reason"><b>❌ 复核不通过，确认将被拒绝并沿用在用表：</b><br>${data.reasons.map(esc).join("<br>")}</div>`;
+}
+
+async function confirmPlan(){
+  if(!currentPlan) return;
+  const btn=document.getElementById("btn-confirm"); btn.disabled=true; btn.textContent="复核确认中…";
+  try{
+    const res = await fetch(`/api/plans/${currentPlan.plan_id}/confirm`,{method:"POST"});
+    const data = await res.json().catch(()=>null);
+    if(res.status===409 || (data && data.applied===false)){
+      const r = data.detail || data;
+      const reasons = r.verification?.reasons || ["复核未通过"];
+      document.getElementById("verify-result").innerHTML =
+        `<div class="reason"><b>🛑 确认被拒绝（HTTP 409），在用表保持不变（v${r.state?.table_version??"?"}）：</b><br>${reasons.map(esc).join("<br>")}</div>`;
+      banner("确认失败：已按规则沿用在用表。","err",10000);
+      await loadState();
+    } else if(res.ok && data.applied){
+      banner(`🎉 复核通过，试排表 ${data.plan_id} 已整表生效，表版本 → v${data.table_version}。建议立即发送 UDP 探测核对。`,"ok",10000);
+      await loadState(); loadAudit();
+      document.getElementById("verify-result").innerHTML =
+        `<div class="alert ok" style="margin-top:10px">✔ 已整表生效：v${data.verification?.current_table_version} → v${data.table_version}；改道 ${data.verification?.moved_traffic_mbps} Mbps。</div>`;
+    } else {
+      banner("确认异常："+(extractErr(data)||res.status),"err");
+    }
+  }catch(e){ banner("确认请求失败："+e.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent="③ 复核并确认生效"; }
+}
+
+function renderRound(r){
+  const box=document.getElementById("probe-box");
+  const rows = r.rows.map(row=>`
+    <tr style="${row.matched?'':'background:rgba(239,68,68,.12)'}">
+      <td><b>桶 ${row.bucket_id}</b></td>
+      <td><span class="port-tag ${row.expected_port}">${row.expected_port}</span></td>
+      <td class="mono muted">${esc(row.target)}</td>
+      <td>${row.received?`<span class="port-tag ${row.observed_port}">${row.observed_port}</span> <span class="muted">(桶${row.observed_bucket_id})</span>`:'<span class="tag-bad">无回执</span>'}</td>
+      <td>${row.matched?'<span class="tag-ok">✔ 一致</span>':'<span class="tag-bad">✘ 不一致</span>'}</td>
+    </tr>`).join("");
+  const summary = PORT_IDS.map(p=>`<span class="chip">${p} 实收尾号桶: <b>${esc((r.observed_buckets_by_port[p]||[]).join(","))||"—"}</b></span>`).join("");
+  box.innerHTML = `
+    <div class="kv">
+      <span class="chip">报文 <b class="mono">${esc(r.protocol)}</b></span>
+      <span class="chip">回执 <b>${r.receipted}/${r.total}</b></span>
+      <span class="chip">核对一致 <b style="color:${r.all_matched?'var(--ok)':'var(--bad)'}">${r.matched}/${r.total}</b></span>
+    </div>
+    <div class="kv">${summary}</div>
+    <table><thead><tr><th>桶</th><th>期望出口</th><th>探测目标</th><th>实际收到</th><th>核对</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function runProbe(){
+  const btn=document.getElementById("btn-probe"); btn.disabled=true; btn.textContent="探测发送与等待回执…";
+  try{
+    const {status,data} = await api("/api/probe/round",{method:"POST",body:JSON.stringify({wait_seconds:4})});
+    if(status>=400) throw new Error(extractErr(data));
+    renderRound(data);
+    banner(data.all_matched?`✔ UDP 探测核对：${data.matched}/${data.total} 个桶的实际收包出口与在用表一致。`
+                           :`⚠️ UDP 探测存在不一致或无回执（${data.matched}/${data.total}），请检查采集器。`,
+            data.all_matched?"ok":"err", 9000);
+    loadAudit();
+  }catch(e){ banner("探测失败："+e.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent="发送一轮 12 桶探测并核对"; }
+}
+
+async function loadObservations(){
+  try{
+    const {data} = await api("/api/probe/observations");
+    if(data.last_round && data.last_round.length){ renderRound({rows:data.last_round,
+      observed_buckets_by_port: Object.fromEntries(PORT_IDS.map(p=>[p,Object.keys(data.per_port_received[p].buckets).map(Number)]))}); }
+    else banner("暂无探测记录，请先发送一轮探测。","info");
+  }catch(e){ banner("读取观测失败："+e.message,"err"); }
+}
+
+const TYPE_CN = {
+  system_start:"系统启动", rate_updated:"速率更新", rates_batch_updated:"批量速率",
+  constraints_updated:"约束更新", reset_to_seed:"重置基线", plan_created:"生成方案",
+  plan_verified:"方案复核", confirm_rejected:"确认被拒", table_applied:"整表生效"
+};
+async function loadAudit(){
+  try{
+    const {data} = await api("/api/audit?limit=80");
+    document.getElementById("audit-box").innerHTML = data.events.map(e=>{
+      let detail = "";
+      if(e.type==="table_applied") detail=`方案 ${e.detail.plan_id} v${e.detail.from_version}→v${e.detail.to_version}，改道 ${e.detail.moved_traffic_mbps}M，桶 ${(e.detail.moved_buckets||[]).join(",")}`;
+      else if(e.type==="confirm_rejected") detail=(e.detail.reasons||[]).join("；");
+      else if(e.type==="plan_created") detail=`${e.detail.plan_id} feasible=${e.detail.feasible} 改道=${e.detail.moved_traffic_mbps??"-"}M 桶=${(e.detail.moved_buckets||[]).join(",")}`;
+      else if(e.type==="constraints_updated") detail=JSON.stringify(e.detail);
+      else if(e.type==="rates_batch_updated") detail=`${e.detail.changes.length} 个桶`;
+      else if(e.type==="rate_updated") detail=`桶${e.detail.bucket_id} ${e.detail.old_mbps}→${e.detail.new_mbps}M`;
+      else detail=JSON.stringify(e.detail||{});
+      return `<div class="audit-item"><span class="t">#${e.seq} ${esc(e.ts.slice(11,19))}</span>
+        <span class="ty">${esc(TYPE_CN[e.type]||e.type)}</span>
+        <span class="mono muted">${esc(e.detail.plan_id||"")}</span>
+        <span class="d" title="${esc(detail)}">${esc(detail)}</span></div>`;
+    }).join("");
+  }catch(e){ document.getElementById("audit-box").innerHTML = `<span class="tag-bad">审计加载失败：${esc(e.message)}</span>`; }
+}
+
+async function resetAll(){
+  if(!confirm("确认恢复预置种子基线？\n（速率/容量/上限/在用表全部回到初始状态，并清空方案与探测记录）")) return;
+  try{
+    const {status,data} = await api("/api/reset",{method:"POST"});
+    if(status>=400) throw new Error(extractErr(data));
+    currentPlan=null;
+    document.getElementById("plan-box").innerHTML='<span class="muted">尚未生成方案。</span>';
+    document.getElementById("probe-box").innerHTML='<span class="muted">尚未探测。</span>';
+    document.getElementById("btn-verify").disabled=true;
+    document.getElementById("btn-confirm").disabled=true;
+    renderState(data); loadAudit(); loadHealth();
+    banner("✔ 已恢复种子基线：P1 超载（桶1-5=500 > 400），改道上限 300。","ok");
+  }catch(e){ banner("重置失败："+e.message,"err"); }
+}
+
+buildRateInputs();
+loadState();
+loadAudit();
+setInterval(loadHealth, 5000);
+setInterval(loadAudit, 15000);
+</script>
+</body>
+</html>

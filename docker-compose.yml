@@ -1,0 +1,104 @@
+# ECMP 哈希桶改道本地演练环境
+#   docker compose up --build
+#   演练台: http://localhost:8000/   Swagger: http://localhost:8000/docs
+#   三个出口 UDP 采集器在 compose 网络内监听 9100/udp，
+#   并分别发布到宿主机 9101/9102/9103（可用 scripts/udp_probe.py 手工核对）。
+name: ecmp-reroute-drill
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ecmp-reroute-drill-app:latest
+    container_name: ecmp-app
+    environment:
+      # 状态持久化到命名卷；首次启动写入预置种子
+      ECMP_STATE_FILE: /data/state.json
+      # app 按在用表把探测包发往三个采集器服务
+      EGRESS_TARGETS: '{"P1":"egress-p1:9100","P2":"egress-p2:9100","P3":"egress-p3:9100"}'
+      # 采集器回调 /api/internal/probe-receipt 时携带的共享令牌
+      PROBE_INTERNAL_TOKEN: ${PROBE_INTERNAL_TOKEN:-ecmp-drill-token}
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ecmp_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 5s
+      timeout: 4s
+      start_period: 6s
+      retries: 12
+    networks:
+      - drill-net
+    restart: unless-stopped
+
+  egress-p1: &egress-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ecmp-reroute-drill-app:latest
+    container_name: ecmp-egress-p1
+    command:
+      - python
+      - /app/services/egress_collector.py
+      - --port-id
+      - P1
+      - --listen-port
+      - "9100"
+      - --callback-url
+      - http://app:8000
+    environment:
+      PROBE_INTERNAL_TOKEN: ${PROBE_INTERNAL_TOKEN:-ecmp-drill-token}
+      LOG_DIR: /var/log/ecmp-egress
+    ports:
+      - "${EGRESS_P1_PORT:-9101}:9100/udp"
+    volumes:
+      - egress_logs:/var/log/ecmp-egress
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - drill-net
+    restart: unless-stopped
+
+  egress-p2:
+    <<: *egress-service
+    container_name: ecmp-egress-p2
+    command:
+      - python
+      - /app/services/egress_collector.py
+      - --port-id
+      - P2
+      - --listen-port
+      - "9100"
+      - --callback-url
+      - http://app:8000
+    ports:
+      - "${EGRESS_P2_PORT:-9102}:9100/udp"
+
+  egress-p3:
+    <<: *egress-service
+    container_name: ecmp-egress-p3
+    command:
+      - python
+      - /app/services/egress_collector.py
+      - --port-id
+      - P3
+      - --listen-port
+      - "9100"
+      - --callback-url
+      - http://app:8000
+    ports:
+      - "${EGRESS_P3_PORT:-9103}:9100/udp"
+
+volumes:
+  ecmp_data:
+    name: ecmp-reroute-data
+  egress_logs:
+    name: ecmp-egress-logs
+
+networks:
+  drill-net:
+    name: ecmp-drill-net
+    driver: bridge

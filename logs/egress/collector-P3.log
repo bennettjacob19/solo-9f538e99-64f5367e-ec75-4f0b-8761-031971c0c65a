@@ -1,0 +1,12 @@
+[egress P3] UDP 采集器已监听 0.0.0.0:9103 （日志 /workspace/logs/egress/receipts_P3.jsonl，回调 http://127.0.0.1:8000）
+[egress P3] ✔ 收到带桶号探测包 bucket=5 nonce=1f57ef41 from 127.0.0.1:39432
+[egress P3] ✔ 收到带桶号探测包 bucket=10 nonce=ae8fda8f from 127.0.0.1:36243
+[egress P3] ✔ 收到带桶号探测包 bucket=11 nonce=606a4375 from 127.0.0.1:50828
+[egress P3] ✔ 收到带桶号探测包 bucket=12 nonce=03869564 from 127.0.0.1:43425
+[egress P3] ✔ 收到带桶号探测包 bucket=10 nonce=1e2c7f68 from 127.0.0.1:52474
+[egress P3] ✔ 收到带桶号探测包 bucket=11 nonce=48afb95c from 127.0.0.1:60059
+[egress P3] ✔ 收到带桶号探测包 bucket=12 nonce=79cd895d from 127.0.0.1:47222
+[egress P3] ✔ 收到带桶号探测包 bucket=1 nonce=d2c7b5e3 from 127.0.0.1:36171
+[egress P3] ✔ 收到带桶号探测包 bucket=10 nonce=d8ff3407 from 127.0.0.1:44273
+[egress P3] ✔ 收到带桶号探测包 bucket=11 nonce=fac72396 from 127.0.0.1:59846
+[egress P3] ✔ 收到带桶号探测包 bucket=12 nonce=fbc7ca18 from 127.0.0.1:52793
